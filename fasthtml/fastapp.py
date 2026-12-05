@@ -47,6 +47,7 @@ def fast_app(
     htmx_cfg:Optional[dict]=None, # Overrides for HTMX 4 htmx-config meta tag
     exts:Optional[list|str]=None, # HTMX extension names to include
     canonical:bool=True, # Automatically include canonical link?
+    sess_cls:type=ServerSideSessionMiddleware, # Session middleware class
     secret_key:Optional[str]=None, # Signing key for sessions
     key_fname:str='.sesskey', # Session cookie signing key file name
     session_cookie:str='session_', # Session cookie name
@@ -55,6 +56,11 @@ def fast_app(
     same_site:str='lax', # Session cookie same site policy
     sess_https_only:bool=False, # Session cookie HTTPS only?
     sess_domain:Optional[str]=None, # Session cookie domain
+    session_dir:Optional[str]=None, # Shared server-side session directory
+    sess_dir:Optional[str]=None, # Alias for `session_dir`
+    session_store:Optional[object]=None, # Custom server-side session store
+    session_cookie_size:int=DEFAULT_SESSION_COOKIE_SIZE, # Max signed cookie size before moving to the server
+    max_cookie_size:Optional[int]=None, # Alias for `session_cookie_size`
     htmlkw:Optional[dict]=None, # Attrs to add to the HTML tag
     bodykw:Optional[dict]=None, # Attrs to add to the Body tag
     reload_attempts:Optional[int]=1, # Number of reload attempts when live reloading
@@ -72,8 +78,10 @@ def fast_app(
 
     app = _app_factory(hdrs=h, ftrs=ftrs, before=before, middleware=middleware, live=live, debug=debug, title=title, routes=routes,
         exception_handlers=exception_handlers, on_startup=on_startup, on_shutdown=on_shutdown, lifespan=lifespan, default_hdrs=default_hdrs,
-        secret_key=secret_key, canonical=canonical, session_cookie=session_cookie, max_age=max_age, sess_path=sess_path, same_site=same_site,
-        sess_https_only=sess_https_only, sess_domain=sess_domain, key_fname=key_fname, exts=exts, surreal=surreal, htmx=htmx, htmx4=htmx4,
+        sess_cls=sess_cls, secret_key=secret_key, canonical=canonical, session_cookie=session_cookie, max_age=max_age, sess_path=sess_path, same_site=same_site,
+        sess_https_only=sess_https_only, sess_domain=sess_domain, key_fname=key_fname, session_dir=session_dir, session_store=session_store,
+        sess_dir=sess_dir, session_cookie_size=session_cookie_size, max_cookie_size=max_cookie_size,
+        exts=exts, surreal=surreal, htmx=htmx, htmx4=htmx4,
         htmx_cfg=htmx_cfg, htmlkw=htmlkw, reload_attempts=reload_attempts, reload_interval=reload_interval, body_wrap=body_wrap, nb_hdrs=nb_hdrs,
         **(bodykw or {}))
     app.static_route_exts(static_path=static_path)

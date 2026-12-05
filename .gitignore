@@ -5,6 +5,7 @@ fasthtml/stripe_otp.py
 posts/
 .quarto
 .sesskey
+.sessions/
 *.db-*
 *.db
 .gitattributes

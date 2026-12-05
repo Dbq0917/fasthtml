@@ -41,8 +41,8 @@ Handler parameters are filled from the request: each is looked up in path, cooki
 See the [Handling Handlers tutorial](https://www.fastht.ml/docs/ref/handlers.md) for worked examples of the above.
 
 Docs: https://www.fastht.ml/docs/api/core.md"""
-__all__ = ['empty', 'htmx_hdrs', 'fh_cfg', 'htmx_resps', 'DEF_MAXPART', 'htmx_exts', 'htmxsrc', 'htmx4src', 'fhjsscr', 'surrsrc', 'scopesrc', 'viewport', 'charset', 'def_htmx_cfg', 'cors_allow', 'iframe_scr', 'all_meths', 'devtools_loc', 'parsed_date', 'snake2hyphens', 'HtmxHeaders', 'HttpHeader', 'HtmxResponseHeaders', 'form2dict', 'parse_form', 'ApiReturn', 'JSONResponse', 'flat_xt', 'Beforeware', 'EventStream', 'signal_shutdown', 'uri', 'decode_uri', 'flat_tuple', 'noop_body', 'respond', 'is_full_page', 'Redirect', 'get_key', 'qp', 'def_hdrs', 'Lifespan', 'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect', 'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'StaticNoCache', 'StaticImmutable', 'vurl', 'add_sig_param', 'into', 'MiddlewareBase', 'FtResponse', 'unqid']
-import json, uuid, inspect, types, asyncio, logging, random, contextlib, itsdangerous, hashlib, signal, subprocess
+__all__ = ['empty', 'htmx_hdrs', 'fh_cfg', 'htmx_resps', 'DEF_MAXPART', 'htmx_exts', 'htmxsrc', 'htmx4src', 'fhjsscr', 'surrsrc', 'scopesrc', 'viewport', 'charset', 'def_htmx_cfg', 'cors_allow', 'iframe_scr', 'all_meths', 'devtools_loc', 'parsed_date', 'snake2hyphens', 'HtmxHeaders', 'HttpHeader', 'HtmxResponseHeaders', 'form2dict', 'parse_form', 'ApiReturn', 'JSONResponse', 'flat_xt', 'Beforeware', 'EventStream', 'signal_shutdown', 'uri', 'decode_uri', 'flat_tuple', 'noop_body', 'respond', 'is_full_page', 'Redirect', 'get_key', 'qp', 'def_hdrs', 'Lifespan', 'ServerSideSessionMiddleware', 'FileSessionStore', 'SessionRecord', 'SessionMiddleware', 'DEFAULT_SESSION_COOKIE_SIZE', 'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect', 'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'StaticNoCache', 'StaticImmutable', 'vurl', 'add_sig_param', 'into', 'MiddlewareBase', 'FtResponse', 'unqid']
+import json, uuid, inspect, types, asyncio, logging, random, contextlib, secrets, itsdangerous, hashlib, signal, subprocess
 from uuid import uuid5, NAMESPACE_URL
 from fastcore.utils import *
 from fastcore.xml import *
@@ -366,10 +366,37 @@ class Lifespan:
     async def _run(self, app):
         ...
 
-class BearerSessionMiddleware(SessionMiddleware):
+class SessionRecord:
+    id: str
+    revision: int
+    data: dict[str, Any]
+
+    def __init__(self, id, revision, data): ...
+
+class FileSessionStore:
+    """Process-shared session store with atomic writes, a previous-version backup, and revision snapshots."""
+
+    def __init__(self, root='.sessions', max_revisions=32): ...
+
+    def load(self, session_id, revision: 'int | None'=None): ...
+
+    def commit(self, session_id, expected_revision, base_data, data): ...
+
+    def save(self, session_id, data, expected_revision=0, base_data=None): ...
+
+    def delete(self, session_id): ...
+
+class ServerSideSessionMiddleware:
+    """Starlette-compatible sessions: small values stay in the cookie, large values move server-side."""
+
+    def __init__(self, app, secret_key, session_cookie='session', max_age=14 * 24 * 60 * 60, path='/', same_site='lax', https_only=False, domain=None, partitioned=False, session_dir=None, session_store=None, session_cookie_size=DEFAULT_SESSION_COOKIE_SIZE, **kwargs): ...
+
+    async def __call__(self, scope, receive, send): ...
+
+class BearerSessionMiddleware(ServerSideSessionMiddleware):
     """Accept signed session cookies through Authorization within `bearer_path`."""
 
-    def __init__(self, app, secret_key, bearer_path='/', *, session_cookie: 'str'='session', max_age: 'int | None'=1209600, path: 'str'='/', same_site: "Literal['lax', 'strict', 'none']"='lax', https_only: 'bool'=False, domain: 'str | None'=None, partitioned: 'bool'=False):
+    def __init__(self, app, secret_key, bearer_path='/', *, session_cookie: 'str'='session', max_age: 'int | None'=1209600, path: 'str'='/', same_site: "Literal['lax', 'strict', 'none']"='lax', https_only: 'bool'=False, domain: 'str | None'=None, partitioned: 'bool'=False, session_dir=None, session_store=None, session_cookie_size=DEFAULT_SESSION_COOKIE_SIZE):
         ...
 
     async def __call__(self, scope, receive, send):
@@ -378,7 +405,7 @@ class BearerSessionMiddleware(SessionMiddleware):
 class FastHTML(Starlette):
     """An HTML-first Starlette app: handler params filled from the request, FT returns rendered as pages or HTMX fragments"""
 
-    def __init__(self, debug=False, routes=None, middleware=None, title: str='FastHTML page', exception_handlers=None, on_startup=None, on_shutdown=None, lifespan=None, hdrs=None, ftrs=None, exts=None, before=None, after=None, surreal=True, htmx=True, htmx4=True, htmx_cfg=None, default_hdrs=True, sess_cls=SessionMiddleware, secret_key=None, session_cookie='session_', max_age=365 * 24 * 3600, sess_path='/', same_site='lax', sess_https_only=False, sess_domain=None, key_fname='.sesskey', body_wrap=noop_body, htmlkw=None, nb_hdrs=False, canonical=True, max_part_size=DEF_MAXPART, **bodykw):
+    def __init__(self, debug=False, routes=None, middleware=None, title: str='FastHTML page', exception_handlers=None, on_startup=None, on_shutdown=None, lifespan=None, hdrs=None, ftrs=None, exts=None, before=None, after=None, surreal=True, htmx=True, htmx4=True, htmx_cfg=None, default_hdrs=True, sess_cls=ServerSideSessionMiddleware, secret_key=None, session_cookie='session_', max_age=365 * 24 * 3600, sess_path='/', same_site='lax', sess_https_only=False, sess_domain=None, key_fname='.sesskey', session_dir=None, sess_dir=None, session_store=None, session_cookie_size=DEFAULT_SESSION_COOKIE_SIZE, max_cookie_size=None, body_wrap=noop_body, htmlkw=None, nb_hdrs=False, canonical=True, max_part_size=DEF_MAXPART, **bodykw):
         ...
 
     def startup(self, f=None, bg=False):

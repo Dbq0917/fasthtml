@@ -50,12 +50,14 @@ __all__ = ['empty', 'htmx_hdrs', 'fh_cfg', 'htmx_resps', 'DEF_MAXPART', 'htmx_ex
            'parsed_date', 'snake2hyphens', 'HtmxHeaders', 'HttpHeader', 'HtmxResponseHeaders', 'form2dict',
            'parse_form', 'ApiReturn', 'JSONResponse', 'flat_xt', 'Beforeware', 'EventStream', 'signal_shutdown', 'uri',
            'decode_uri', 'flat_tuple', 'noop_body', 'respond', 'is_full_page', 'Redirect', 'get_key', 'qp', 'def_hdrs',
-           'Lifespan', 'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect',
+           'Lifespan', 'ServerSideSessionMiddleware', 'FileSessionStore', 'SessionRecord', 'SessionMiddleware',
+           'DEFAULT_SESSION_COOKIE_SIZE',
+           'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect',
            'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'StaticNoCache',
            'StaticImmutable', 'vurl', 'add_sig_param', 'into', 'MiddlewareBase', 'FtResponse', 'unqid']
 
 # %% #23503b9e
-import json,uuid,inspect,types,asyncio,logging,random,contextlib,itsdangerous,hashlib,signal,subprocess
+import json,uuid,inspect,types,asyncio,logging,random,contextlib,secrets,itsdangerous,hashlib,signal,subprocess
 from uuid import uuid5, NAMESPACE_URL
 
 from fastcore.utils import *
@@ -80,6 +82,7 @@ from base64 import b64encode,b64decode
 from email.utils import format_datetime
 
 from .starlette import *
+from .sessions import *
 from python_multipart.exceptions import MultipartParseError
 
 # %% #19d3f2a7
@@ -701,9 +704,9 @@ class Lifespan:
         for f in self.shutdown: await _handle(f)
 
 # %% #375b0f62
-class BearerSessionMiddleware(SessionMiddleware):
+class BearerSessionMiddleware(ServerSideSessionMiddleware):
     "Accept signed session cookies through Authorization within `bearer_path`."
-    @delegates(SessionMiddleware)
+    @delegates(ServerSideSessionMiddleware)
     def __init__(self, app, secret_key, bearer_path='/', **kwargs):
         self.bearer_path = bearer_path
         super().__init__(app, secret_key, **kwargs)
@@ -724,9 +727,12 @@ class FastHTML(Starlette):
     "An HTML-first Starlette app: handler params filled from the request, FT returns rendered as pages or HTMX fragments"
     def __init__(self, debug=False, routes=None, middleware=None, title: str = "FastHTML page", exception_handlers=None,
         on_startup=None, on_shutdown=None, lifespan=None, hdrs=None, ftrs=None, exts=None,
-        before=None, after=None, surreal=True, htmx=True, htmx4=True, htmx_cfg=None, default_hdrs=True, sess_cls=SessionMiddleware,
+        before=None, after=None, surreal=True, htmx=True, htmx4=True, htmx_cfg=None, default_hdrs=True,
+        sess_cls=ServerSideSessionMiddleware,
         secret_key=None, session_cookie='session_', max_age=365*24*3600, sess_path='/',
         same_site='lax', sess_https_only=False, sess_domain=None, key_fname='.sesskey',
+        session_dir=None, sess_dir=None, session_store=None, session_cookie_size=DEFAULT_SESSION_COOKIE_SIZE,
+        max_cookie_size=None,
         body_wrap=noop_body, htmlkw=None, nb_hdrs=False, canonical=True, max_part_size=DEF_MAXPART, **bodykw):
         middleware,before,after = map(_list, (middleware,before,after))
         self.htmx4,self.title,self.canonical,self.session_cookie,self.key_fname = htmx4,title,canonical,session_cookie,key_fname
@@ -745,9 +751,27 @@ class FastHTML(Starlette):
         self.hdrs,self.ftrs = hdrs,ftrs
         self.body_wrap,self.before,self.after,self.htmlkw,self.bodykw,self.max_part_size = body_wrap,before,after,htmlkw,bodykw,max_part_size
         self.secret_key = get_key(secret_key, key_fname)
+        session_dir = session_dir or sess_dir
+        if max_cookie_size is not None: session_cookie_size = max_cookie_size
+        self.session_cookie_size = int(session_cookie_size)
+        self._server_side_sessions = isinstance(sess_cls, type) and issubclass(sess_cls, ServerSideSessionMiddleware)
+        if session_store is None and self._server_side_sessions:
+            session_dir = session_dir or (Path(key_fname).parent/'.sessions')
+            session_store = FileSessionStore(session_dir)
+        elif session_store is not None and session_dir is None:
+            session_dir = getattr(session_store, 'root', None)
+        self.session_store = session_store
+        self.session_dir = session_dir
         if sess_cls:
-            sess = Middleware(sess_cls, secret_key=self.secret_key, session_cookie=session_cookie, max_age=max_age, path=sess_path,
+            sess_kw = dict(secret_key=self.secret_key, session_cookie=session_cookie, max_age=max_age, path=sess_path,
                 same_site=same_site, https_only=sess_https_only, domain=sess_domain)
+            for key, value in dict(session_store=session_store, session_dir=session_dir,
+                                    session_cookie_size=session_cookie_size).items():
+                try: params = inspect.signature(sess_cls).parameters
+                except (TypeError, ValueError): params = {}
+                if value is not None and (key in params or any(p.kind == p.VAR_KEYWORD for p in params.values())):
+                    sess_kw[key] = value
+            sess = Middleware(sess_cls, **sess_kw)
             middleware.append(sess)
         exception_handlers = ifnone(exception_handlers, {})
         if 404 not in exception_handlers:
@@ -1241,6 +1265,9 @@ def get_client(self:FastHTML, asink=False, **kw):
     signer = itsdangerous.TimestampSigner(self.secret_key)
     data = b64encode(dumps(kw).encode())
     data = signer.sign(data)
+    if self._server_side_sessions and len(data) > self.session_cookie_size:
+        record = self.session_store.commit(secrets.token_urlsafe(32), 0, {}, kw)
+        if record is not None: data = make_session_handle(signer, record.id, record.revision)
     client = httpx2.AsyncClient() if asink else httpx2.Client()
     client.cookies.update({self.session_cookie: data.decode()})
     return client
@@ -1251,6 +1278,10 @@ def decode_session(self:FastHTML, cookie):
     "Decode a signed session cookie"
     if not cookie or cookie == 'null': return {}
     unsigned = itsdangerous.TimestampSigner(self.secret_key).unsign(cookie, max_age=None)
+    handle = parse_session_handle(unsigned)
+    if handle:
+        record = self.session_store.load(handle[0])
+        return record.data if record else {}
     return loads(b64decode(unsigned).decode())
 
 # %% #49260e9b
