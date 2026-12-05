@@ -41,8 +41,8 @@ Handler parameters are filled from the request: each is looked up in path, cooki
 See the [Handling Handlers tutorial](https://www.fastht.ml/docs/ref/handlers.md) for worked examples of the above.
 
 Docs: https://www.fastht.ml/docs/api/core.md"""
-__all__ = ['empty', 'htmx_hdrs', 'fh_cfg', 'htmx_resps', 'DEF_MAXPART', 'htmx_exts', 'htmxsrc', 'htmx4src', 'fhjsscr', 'surrsrc', 'scopesrc', 'viewport', 'charset', 'def_htmx_cfg', 'cors_allow', 'iframe_scr', 'all_meths', 'devtools_loc', 'parsed_date', 'snake2hyphens', 'HtmxHeaders', 'HttpHeader', 'HtmxResponseHeaders', 'form2dict', 'parse_form', 'ApiReturn', 'JSONResponse', 'flat_xt', 'Beforeware', 'EventStream', 'signal_shutdown', 'uri', 'decode_uri', 'flat_tuple', 'noop_body', 'respond', 'is_full_page', 'Redirect', 'get_key', 'qp', 'def_hdrs', 'Lifespan', 'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect', 'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'StaticNoCache', 'StaticImmutable', 'vurl', 'add_sig_param', 'into', 'MiddlewareBase', 'FtResponse', 'unqid']
-import json, uuid, inspect, types, asyncio, logging, random, contextlib, itsdangerous, hashlib, signal, subprocess
+__all__ = ['empty', 'htmx_hdrs', 'fh_cfg', 'htmx_resps', 'DEF_MAXPART', 'htmx_exts', 'htmxsrc', 'htmx4src', 'fhjsscr', 'surrsrc', 'scopesrc', 'viewport', 'charset', 'def_htmx_cfg', 'cors_allow', 'iframe_scr', 'all_meths', 'devtools_loc', 'parsed_date', 'snake2hyphens', 'HtmxHeaders', 'HttpHeader', 'HtmxResponseHeaders', 'form2dict', 'parse_form', 'ApiReturn', 'JSONResponse', 'flat_xt', 'Beforeware', 'EventStream', 'signal_shutdown', 'uri', 'decode_uri', 'flat_tuple', 'noop_body', 'respond', 'is_full_page', 'Redirect', 'get_key', 'qp', 'def_hdrs', 'Lifespan', 'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect', 'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'CompressedFileResponse', 'StaticNoCache', 'StaticImmutable', 'vurl', 'add_sig_param', 'into', 'MiddlewareBase', 'FtResponse', 'unqid']
+import json, uuid, inspect, types, asyncio, logging, random, contextlib, itsdangerous, hashlib, signal, subprocess, gzip, struct
 from uuid import uuid5, NAMESPACE_URL
 from fastcore.utils import *
 from fastcore.xml import *
@@ -62,7 +62,7 @@ from dateutil import parser as dtparse
 from anyio import from_thread
 from uuid import uuid4, UUID
 from base64 import b64encode, b64decode
-from email.utils import format_datetime
+from email.utils import format_datetime, formatdate
 from .starlette import *
 from python_multipart.exceptions import MultipartParseError
 
@@ -563,6 +563,32 @@ def reg_re_param(m, s):
 reg_re_param('path', '.*?')
 _static_exts = 'ico gif jpg jpeg webm css js woff png svg mp4 webp ttf otf eot woff2 txt html map pdf zip tgz gz csv mp3 wav ogg flac aac doc docx xls xlsx ppt pptx epub mobi bmp tiff avi mov wmv mkv xml yaml yml rar 7z tar bz2 htm xhtml apk dmg exe msi swf iso'.split()
 reg_re_param('static', '|'.join(_static_exts))
+_gzip_min_size = 256
+_compressible_mimes = {'application/javascript', 'application/json', 'application/xml', 'application/xhtml+xml', 'application/rss+xml', 'application/atom+xml', 'image/svg+xml', 'application/wasm', 'font/ttf', 'font/otf'}
+
+def _compressible(mtype):
+    ...
+
+def _accepts_gzip(headers):
+    """Does the client send `Accept-Encoding` allowing gzip?"""
+    ...
+
+def _add_vary(headers, name):
+    ...
+
+def _valid_gz(p, size):
+    """Cheap integrity check: `p` is a complete gzip file whose decompressed size matches `size`"""
+    ...
+
+def _gzip_cache(src):
+    """Return a shared gzip cache file for `src`, regenerating it atomically if missing or corrupt; `None` if compression isn't possible"""
+    ...
+
+class CompressedFileResponse(FileResponse):
+    """A `FileResponse` that serves a cached gzip variant when the client accepts it, and the plain file otherwise"""
+
+    async def __call__(self, scope, receive, send):
+        ...
 
 class StaticNoCache(StaticFiles):
     """StaticFiles that sends `Cache-Control: no-cache`, so browsers revalidate on every use"""

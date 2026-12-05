@@ -51,11 +51,11 @@ __all__ = ['empty', 'htmx_hdrs', 'fh_cfg', 'htmx_resps', 'DEF_MAXPART', 'htmx_ex
            'parse_form', 'ApiReturn', 'JSONResponse', 'flat_xt', 'Beforeware', 'EventStream', 'signal_shutdown', 'uri',
            'decode_uri', 'flat_tuple', 'noop_body', 'respond', 'is_full_page', 'Redirect', 'get_key', 'qp', 'def_hdrs',
            'Lifespan', 'BearerSessionMiddleware', 'FastHTML', 'HostRoute', 'nested_name', 'serve', 'until_disconnect',
-           'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'StaticNoCache',
+           'cancel_on_disconnect', 'Client', 'RouteFuncs', 'APIRouter', 'cookie', 'reg_re_param', 'CompressedFileResponse', 'StaticNoCache',
            'StaticImmutable', 'vurl', 'add_sig_param', 'into', 'MiddlewareBase', 'FtResponse', 'unqid']
 
 # %% #23503b9e
-import json,uuid,inspect,types,asyncio,logging,random,contextlib,itsdangerous,hashlib,signal,subprocess
+import json,uuid,inspect,types,asyncio,logging,random,contextlib,itsdangerous,hashlib,signal,subprocess,gzip,struct
 from uuid import uuid5, NAMESPACE_URL
 
 from fastcore.utils import *
@@ -77,7 +77,7 @@ from dateutil import parser as dtparse
 from anyio import from_thread
 from uuid import uuid4, UUID
 from base64 import b64encode,b64decode
-from email.utils import format_datetime
+from email.utils import format_datetime, formatdate
 
 from .starlette import *
 from python_multipart.exceptions import MultipartParseError
@@ -1097,18 +1097,106 @@ reg_re_param("path", ".*?")
 _static_exts = "ico gif jpg jpeg webm css js woff png svg mp4 webp ttf otf eot woff2 txt html map pdf zip tgz gz csv mp3 wav ogg flac aac doc docx xls xlsx ppt pptx epub mobi bmp tiff avi mov wmv mkv xml yaml yml rar 7z tar bz2 htm xhtml apk dmg exe msi swf iso".split()
 reg_re_param("static", '|'.join(_static_exts))
 
+# %% #a1b2c3d4
+_gzip_min_size = 256  # Files smaller than this aren't worth compressing
+_compressible_mimes = {'application/javascript','application/json','application/xml','application/xhtml+xml',
+                       'application/rss+xml','application/atom+xml','image/svg+xml','application/wasm','font/ttf','font/otf'}
+
+def _compressible(mtype): return mtype.startswith('text/') or mtype in _compressible_mimes
+
+def _accepts_gzip(headers):
+    "Does the client send `Accept-Encoding` allowing gzip?"
+    for tok in headers.get('accept-encoding', '').split(','):
+        parts = tok.split(';')
+        if parts[0].strip() == 'gzip': return not any(p.strip() == 'q=0' for p in parts[1:])
+    return False
+
+def _add_vary(headers, name):
+    vary = headers.get('vary')
+    if vary is None: headers['vary'] = name
+    elif vary != '*' and name.lower() not in [v.strip().lower() for v in vary.split(',')]: headers['vary'] = f'{vary}, {name}'
+
+def _valid_gz(p, size):
+    "Cheap integrity check: `p` is a complete gzip file whose decompressed size matches `size`"
+    try:
+        with open(p, 'rb') as f:
+            if f.read(2) != b'\x1f\x8b': return False
+            f.seek(-8, 2)
+            _, isize = struct.unpack('<II', f.read(8))
+        return isize == size % 2**32
+    except (OSError, ValueError): return False
+
+def _gzip_cache(src):
+    "Return a shared gzip cache file for `src`, regenerating it atomically if missing or corrupt; `None` if compression isn't possible"
+    try: st = src.stat()
+    except OSError: return None
+    cache = src.with_name(f'{src.name}.{st.st_mtime_ns}.{st.st_size}.fhgz')
+    if _valid_gz(cache, st.st_size): return cache
+    try:
+        import fcntl
+        lock = open(src.with_name(f'{src.name}.fhgz.lock'), 'ab')
+    except (OSError, ImportError): lock = None
+    try:
+        if lock:
+            with contextlib.suppress(OSError): fcntl.flock(lock, fcntl.LOCK_EX)
+        if _valid_gz(cache, st.st_size): return cache  # Another process already compressed it
+        data = src.read_bytes()
+        comp = gzip.compress(data, compresslevel=6, mtime=0)
+        if gzip.decompress(comp) != data: return None  # Never cache something that doesn't round-trip
+        tmp = cache.with_name(f'{cache.name}.{os.getpid()}.tmp')
+        try:
+            with open(tmp, 'wb') as f: f.write(comp)
+            os.replace(tmp, cache)  # Atomic rename: readers never see a half-written file
+        finally:
+            with contextlib.suppress(OSError): tmp.unlink(missing_ok=True)
+        for old in src.parent.glob(f'{src.name}.*.fhgz'):  # Drop caches of older versions of the file
+            if old != cache:
+                with contextlib.suppress(OSError): old.unlink()
+        return cache
+    except OSError: return None
+    finally:
+        if lock:
+            with contextlib.suppress(OSError): fcntl.flock(lock, fcntl.LOCK_UN)
+            lock.close()
+
+# %% #b2c3d4e5
+class CompressedFileResponse(FileResponse):
+    "A `FileResponse` that serves a cached gzip variant when the client accepts it, and the plain file otherwise"
+    async def __call__(self, scope, receive, send):
+        headers = Headers(scope=scope)
+        if scope['type'] == 'http' and scope['method'] in ('GET', 'HEAD') and _compressible(self.media_type):
+            _add_vary(self.headers, 'Accept-Encoding')
+            if 'range' not in headers and _accepts_gzip(headers):  # Range requests keep the original uncompressed semantics
+                src = Path(self.path)
+                try: st = src.stat()
+                except OSError: st = None
+                if st and st.st_size >= _gzip_min_size:
+                    gz = await run_in_threadpool(_gzip_cache, src)
+                    if gz is not None:
+                        try: gz_size = gz.stat().st_size
+                        except OSError: gz = None
+                    if gz is not None:
+                        self.path = str(gz)
+                        self.headers['content-length'] = str(gz_size)
+                        etag_base = f'{st.st_mtime}-{st.st_size}'
+                        etag = hashlib.md5(etag_base.encode(), usedforsecurity=False).hexdigest()
+                        self.headers['etag'] = f'"{etag}-gz"'
+                        self.headers['last-modified'] = formatdate(st.st_mtime, usegmt=True)
+                        self.headers['content-encoding'] = 'gzip'
+        await super().__call__(scope, receive, send)
+
 @patch
 def static_route_exts(self:FastHTML, prefix='/', static_path='.', exts='static'):
     "Add a static route at URL path `prefix` with files from `static_path` and `exts` defined by `reg_re_param()`"
     @self.get(f"{prefix}{{fname:path}}.{{ext:{exts}}}")
-    async def get(fname:str, ext:str): return FileResponse(f'{static_path}/{fname}.{ext}')
+    async def get(fname:str, ext:str): return CompressedFileResponse(f'{static_path}/{fname}.{ext}')
 
 # %% #b31de65a
 @patch
 def static_route(self:FastHTML, ext='', prefix='/', static_path='.'):
     "Add a static route at URL path `prefix` with files from `static_path` and single `ext` (including the '.')"
     @self.get(f"{prefix}{{fname:path}}{ext}")
-    async def get(fname:str): return FileResponse(f'{static_path}/{fname}{ext}')
+    async def get(fname:str): return CompressedFileResponse(f'{static_path}/{fname}{ext}')
 
 # %% #f63b7a03
 class StaticNoCache(StaticFiles):
