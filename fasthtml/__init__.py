@@ -5,6 +5,7 @@ Modules:
 - `fasthtml.core`: The `FastHTML` subclass of `Starlette`.
 - `fasthtml.proxy`: Streaming HTTP responses, bidirectional WebSocket forwarding, and prefix proxy routes
 - `fasthtml.skill`: Write and review idiomatic FastHTML apps (Starlette, Uvicorn, HTMX, and fastcore's `FT` FastTags for server-rendered hypermedia).
+- `fasthtml.asset_index`: Shared, persistent, version-tolerant index for built static assets and their manifests
 - `fasthtml.vite`: Vite+ asset headers and development server integration for FastHTML"""
 
 __version__ = "0.15.3"
