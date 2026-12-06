@@ -155,3 +155,6 @@ checklink/cookies.txt
 
 _docs
 meta/
+
+# form_page.py 运行时数据目录（测试用 tmp_path，默认目录只用于本地运行）
+form_data/
